@@ -79,3 +79,15 @@
 .soutpaygw-disconnect-link {
   color: #d63638 !important;
 }
+
+.soutpaygw-webhook {
+  border-top: 1px solid #f0f0f1;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.soutpaygw-webhook-status {
+  color: #50575e;
+  font-size: 13px;
+  margin: 0 0 8px;
+}

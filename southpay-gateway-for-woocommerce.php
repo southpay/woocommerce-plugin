@@ -3,7 +3,7 @@
  * @wordpress-plugin
  * Plugin Name:             SouthPay Crypto Payment Gateway
  * Description:             Accept crypto payments in WooCommerce through SouthPay's hosted checkout. Sign in to SouthPay once, choose the store to link, and paid orders update on their own.
- * Version:                 3.1.0
+ * Version:                 3.2.0
  * Author:                  SouthPay
  * Author URI:              https://southpay.io/
  * License:                 GPL-2.0-or-later
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SOUTPAYGW_VERSION', '3.1.0' );
+define( 'SOUTPAYGW_VERSION', '3.2.0' );
 define( 'SOUTPAYGW_PLUGIN_FILE', __FILE__ );
 define( 'SOUTPAYGW_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SOUTPAYGW_PLUGIN_URL', plugin_dir_url( __FILE__ ) );

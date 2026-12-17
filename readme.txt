@@ -4,7 +4,7 @@ Tags: woocommerce, crypto, cryptocurrency, bitcoin, payment gateway
 Requires at least: 5.8
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 3.1.0
+Stable tag: 3.2.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,7 +14,7 @@ Accept crypto payments in WooCommerce through SouthPay's hosted checkout. Connec
 
 SouthPay Crypto Payment Gateway links your WooCommerce site to a store in your SouthPay account and lets customers pay for orders in crypto. You sign in to SouthPay once, choose the store and approve; the plugin keeps the connection current on its own.
 
-At checkout the customer is sent to SouthPay's hosted checkout at pay.southpay.io, chooses a coin and pays from their wallet. Once paid they can return to your shop, and the order moves to Processing (or Completed for virtual orders) by itself.
+At checkout the customer is sent to SouthPay's hosted checkout at pay.southpay.io, chooses a coin and pays from their wallet. The moment the payment completes SouthPay tells your site, and the order moves to Processing (or Completed for virtual orders) by itself.
 
 Sites connected with version 3.0 need to connect again once so SouthPay can take payments.
 
@@ -23,7 +23,8 @@ Sites connected with version 3.0 need to connect again once so SouthPay can take
 * "Connect with SouthPay": OAuth 2.0 authorization code with PKCE, no keys to copy
 * The connection is tied to one SouthPay store, named on the settings page
 * Hosted checkout: customers choose a coin and pay at pay.southpay.io
-* Orders are marked paid automatically when the customer returns and on a five-minute schedule
+* Instant order updates: SouthPay notifies your site the moment an order is paid, with signed requests
+* Orders are also checked when the customer returns and on a five-minute schedule, as a fallback
 * Access tokens last one hour and are renewed in the background
 * Disconnect from WooCommerce or from the SouthPay dashboard at any time
 * Debug logging via WooCommerce → Status → Logs
@@ -55,6 +56,7 @@ All settings live at **WooCommerce → Settings → Payments → SouthPay**.
 
 * **Status** shows whether the site is connected and to which SouthPay store.
 * **Test connection** asks SouthPay which store this site is linked to.
+* **Instant order updates** shows whether SouthPay notifies this site when an order is paid. They turn on by themselves after connecting. If they are off, **Turn on instant updates** tries again. **Send test event** asks SouthPay to send a test notification, which is logged under WooCommerce → Status → Logs.
 * **Disconnect** ends the connection on SouthPay's side and removes the tokens from this site.
 
 **Checkout Appearance**
@@ -76,9 +78,11 @@ The plugin uses **OAuth 2.0 authorization code with PKCE**:
 * Access tokens last one hour and are renewed before they run out.
 * Refresh tokens change on every use. The plugin serialises renewals so two requests on a busy shop do not use the same one twice.
 * If the connection is ended from the SouthPay dashboard, the plugin shows a notice asking you to connect again.
-* Disconnecting from WooCommerce calls `https://api.southpay.io/api/v1/oauth/revoke`.
+* Disconnecting from WooCommerce removes the site's notification address and calls `https://api.southpay.io/api/v1/oauth/revoke`.
 
-Tokens are stored in your site's database and are never printed into a page.
+SouthPay sends notifications to `https://your-site/?wc-api=southpay_webhook`. Each one is signed with a secret that SouthPay gives the plugin when instant updates are turned on; the plugin refuses notifications with a wrong signature or older than five minutes. A payment notification is never trusted on its own: the plugin asks SouthPay for the checkout before marking the order paid.
+
+Tokens and the signing secret are stored in your site's database and are never printed into a page.
 
 == External Services ==
 
@@ -87,9 +91,11 @@ This plugin connects to SouthPay, and needs that connection to work.
 * When you click **Connect with SouthPay** your browser is sent to https://hub.southpay.io with the address of your site.
 * When you return, and afterwards whenever the access token needs renewing, your server calls https://api.southpay.io/api/v1/oauth/token.
 * **Test connection** and the step right after connecting call https://api.southpay.io/api/v1/connection to read the linked store's name and display currency.
-* **Disconnect** calls https://api.southpay.io/api/v1/oauth/revoke.
+* Right after connecting, and when **Turn on instant updates** is clicked, your server calls https://api.southpay.io/api/v1/connection/webhook with the notification address of your site. **Send test event** calls https://api.southpay.io/api/v1/connection/webhook/test.
+* SouthPay sends notifications about paid orders and ended connections to your site's notification address.
+* **Disconnect** calls https://api.southpay.io/api/v1/connection/webhook to remove the notification address, then https://api.southpay.io/api/v1/oauth/revoke.
 * When a customer places an order with SouthPay, your server calls https://api.southpay.io/api/v1/connection/checkouts with the order total, the order number and the address of the order-received page. The customer's browser is then sent to https://pay.southpay.io.
-* To learn whether an order has been paid, your server calls https://api.southpay.io/api/v1/connection/checkouts/{id} when the customer returns and every five minutes for recent unpaid orders.
+* To learn whether an order has been paid, your server calls https://api.southpay.io/api/v1/connection/checkouts/{id} when SouthPay sends a payment notification, when the customer returns and every five minutes for recent unpaid orders.
 
 No customer names, addresses or contact details are sent.
 
@@ -105,7 +111,7 @@ EUR. SouthPay is not offered at checkout in other currencies.
 
 = How does an order get marked as paid? =
 
-The plugin asks SouthPay about the order's checkout when the customer comes back to the order-received page, and every five minutes for unpaid orders from the last two days. Paid orders move to Processing, or Completed for virtual orders. If WooCommerce would cancel an unpaid order, the plugin checks with SouthPay first.
+SouthPay notifies your site the moment the payment completes, and the plugin then reads the order's checkout from SouthPay to confirm it. As a fallback the plugin also checks when the customer comes back to the order-received page, and every five minutes for unpaid orders from the last two days, so orders still get marked paid if a notification cannot reach your site. Paid orders move to Processing, or Completed for virtual orders. If WooCommerce would cancel an unpaid order, the plugin checks with SouthPay first.
 
 = I connected with version 3.0. What do I need to do? =
 
@@ -124,6 +130,13 @@ Owners and admins of the SouthPay business the store belongs to.
 No.
 
 == Changelog ==
+
+= 3.2.0 =
+* Instant order updates: SouthPay notifies the site the moment an order is paid, instead of the order waiting for the five-minute check
+* Notifications are signed and checked; the order is marked paid only after the plugin confirms the checkout with SouthPay
+* An ended connection is noticed straight away and the site shows as disconnected
+* Instant updates turn on after connecting, and on their own for sites already connected; the settings page shows whether they are on and can send a test event
+* The five-minute check stays as a fallback
 
 = 3.1.0 =
 * Customers can pay at checkout: each order opens a SouthPay checkout at pay.southpay.io, and the customer returns to the order-received page once paid
@@ -190,6 +203,9 @@ No.
 * Initial release
 
 == Upgrade Notice ==
+
+= 3.2.0 =
+Paid orders update the moment SouthPay confirms the payment. Instant updates turn on by themselves for connected sites.
 
 = 3.1.0 =
 Customers can pay at checkout again. If you connected with 3.0, click Connect again on the SouthPay settings page.

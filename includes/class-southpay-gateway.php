@@ -16,6 +16,18 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 
 	const OAUTH_CALLBACK = 'southpay';
 
+	const WEBHOOK_CALLBACK = 'southpay_webhook';
+
+	const WEBHOOK_OPTION = 'soutpaygw_webhook';
+
+	const WEBHOOK_RETRY_TRANSIENT = 'soutpaygw_webhook_retry';
+
+	const WEBHOOK_RETRY_INTERVAL = 6 * HOUR_IN_SECONDS;
+
+	const WEBHOOK_TOLERANCE = 300;
+
+	const WEBHOOK_DEDUPE_TTL = DAY_IN_SECONDS;
+
 	const LEGACY_SETTINGS = array( 'api_key', 'refresh_token', 'access_token_expires_at', 'webhook_secret', 'webhook_endpoint_id', 'oauth_store_id' );
 
 	private $connection;
@@ -59,6 +71,7 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array( $this, 'process_admin_options' ) );
 		add_action( 'woocommerce_api_' . self::OAUTH_CALLBACK, array( $this, 'handle_oauth_callback' ) );
+		add_action( 'woocommerce_api_' . self::WEBHOOK_CALLBACK, array( $this, 'handle_webhook' ) );
 		add_action( 'woocommerce_thankyou_' . $this->id, array( $this, 'thankyou_page' ) );
 		add_action( 'soutpaygw_sync_orders', array( $this, 'sync_open_orders' ) );
 		add_filter( 'woocommerce_cancel_unpaid_order', array( $this, 'keep_paid_order' ), 10, 2 );
@@ -67,6 +80,8 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 		add_action( 'wp_ajax_soutpaygw_test_connection', array( $this, 'ajax_test_connection' ) );
 		add_action( 'wp_ajax_soutpaygw_init_oauth', array( $this, 'ajax_init_oauth_flow' ) );
 		add_action( 'wp_ajax_soutpaygw_disconnect_oauth', array( $this, 'ajax_disconnect_oauth' ) );
+		add_action( 'wp_ajax_soutpaygw_enable_webhook', array( $this, 'ajax_enable_webhook' ) );
+		add_action( 'wp_ajax_soutpaygw_test_webhook', array( $this, 'ajax_test_webhook' ) );
 	}
 
 	public function get_icon() {
@@ -339,6 +354,27 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 								<?php esc_html_e( 'Disconnect', 'southpay-gateway-for-woocommerce' ); ?>
 							</button>
 						</div>
+						<?php if ( $this->can_take_payments() ) : ?>
+							<div class="soutpaygw-webhook">
+								<?php if ( $this->has_webhook() ) : ?>
+									<p class="soutpaygw-webhook-status">
+										<strong><?php esc_html_e( 'Instant order updates: on.', 'southpay-gateway-for-woocommerce' ); ?></strong>
+										<?php esc_html_e( 'SouthPay tells this site the moment an order is paid.', 'southpay-gateway-for-woocommerce' ); ?>
+									</p>
+									<button type="button" class="button button-secondary" id="soutpaygw-test-webhook-btn" data-nonce="<?php echo esc_attr( $nonce ); ?>">
+										<?php esc_html_e( 'Send test event', 'southpay-gateway-for-woocommerce' ); ?>
+									</button>
+								<?php else : ?>
+									<p class="soutpaygw-webhook-status">
+										<strong><?php esc_html_e( 'Instant order updates: off.', 'southpay-gateway-for-woocommerce' ); ?></strong>
+										<?php esc_html_e( 'Paid orders are picked up when the customer returns and every five minutes.', 'southpay-gateway-for-woocommerce' ); ?>
+									</p>
+									<button type="button" class="button button-secondary" id="soutpaygw-enable-webhook-btn" data-nonce="<?php echo esc_attr( $nonce ); ?>">
+										<?php esc_html_e( 'Turn on instant updates', 'southpay-gateway-for-woocommerce' ); ?>
+									</button>
+								<?php endif; ?>
+							</div>
+						<?php endif; ?>
 						<?php if ( ! $this->can_take_payments() ) : ?>
 							<div class="soutpaygw-connect-cta">
 								<p class="soutpaygw-hint">
@@ -405,6 +441,27 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 				});
 			});
 
+			$('#soutpaygw-test-webhook-btn').on('click', function(){
+				var $btn = $(this), $msg = $('#soutpaygw-status-msg');
+				$btn.prop('disabled', true);
+				$.post(ajaxurl, { action: 'soutpaygw_test_webhook', nonce: $btn.data('nonce') }, function(r){
+					$msg.text(r.data).css('color', r.success ? '#00a32a' : '#d63638');
+					$btn.prop('disabled', false);
+				});
+			});
+
+			$('#soutpaygw-enable-webhook-btn').on('click', function(){
+				var $btn = $(this), $msg = $('#soutpaygw-status-msg');
+				$btn.prop('disabled', true);
+				$.post(ajaxurl, { action: 'soutpaygw_enable_webhook', nonce: $btn.data('nonce') }, function(r){
+					if (r.success) location.reload();
+					else {
+						$msg.text(r.data).css('color','#d63638');
+						$btn.prop('disabled', false);
+					}
+				});
+			});
+
 			$('#soutpaygw-disconnect-btn').on('click', function(){
 				if (!confirm('<?php echo esc_js( __( 'Disconnect this site from your SouthPay store? You will need to connect again to use SouthPay here.', 'southpay-gateway-for-woocommerce' ) ); ?>')) return;
 				var $btn = $(this), $msg = $('#soutpaygw-status-msg');
@@ -461,7 +518,7 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 		$order->update_meta_data( '_soutpaygw_checkout_code', $checkout_code );
 		$order->save();
 
-		if ( 'paid' === ( $checkout['status'] ?? '' ) ) {
+		if ( ! empty( $checkout['paid_at'] ) ) {
 			$this->complete_order( $order, $checkout );
 			return array(
 				'result'   => 'success',
@@ -508,7 +565,7 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 			return;
 		}
 
-		if ( 'paid' === ( $checkout['status'] ?? '' ) ) {
+		if ( ! empty( $checkout['paid_at'] ) ) {
 			$this->complete_order( $order, $checkout );
 		}
 	}
@@ -517,6 +574,8 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 		if ( ! $this->can_take_payments() ) {
 			return;
 		}
+
+		$this->maybe_register_webhook();
 
 		$orders = wc_get_orders(
 			array(
@@ -561,6 +620,261 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 			)
 		);
 		$order->payment_complete( $payment_reference );
+	}
+
+	public function handle_webhook() {
+		$payload   = (string) file_get_contents( 'php://input' );
+		$signature = isset( $_SERVER['HTTP_SOUTHPAY_SIGNATURE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_SOUTHPAY_SIGNATURE'] ) ) : '';
+		$secret    = $this->webhook_secret();
+
+		if ( '' === $payload || '' === $secret || ! $this->verify_webhook_signature( $payload, $signature, $secret ) ) {
+			$this->log_debug( 'handle_webhook: signature rejected' );
+			$this->send_webhook_response( 400 );
+		}
+
+		$event    = json_decode( $payload, true );
+		$event_id = is_array( $event ) && isset( $event['id'] ) && is_string( $event['id'] ) ? sanitize_text_field( $event['id'] ) : '';
+		$type     = is_array( $event ) && isset( $event['type'] ) && is_string( $event['type'] ) ? sanitize_text_field( $event['type'] ) : '';
+
+		if ( '' === $event_id || '' === $type ) {
+			$this->log_debug( 'handle_webhook: event without id or type' );
+			$this->send_webhook_response( 400 );
+		}
+
+		$seen_key = 'soutpaygw_webhook_' . md5( $event_id );
+
+		if ( get_transient( $seen_key ) ) {
+			$this->log_debug( 'handle_webhook: duplicate event ' . $event_id );
+			$this->send_webhook_response( 200 );
+		}
+
+		set_transient( $seen_key, 1, self::WEBHOOK_DEDUPE_TTL );
+
+		if ( 'checkout.paid' === $type ) {
+			$this->handle_checkout_paid_event( $event );
+		} elseif ( 'connection.revoked' === $type ) {
+			$this->handle_connection_revoked_event( $event );
+		} elseif ( 'webhook.ping' === $type ) {
+			$this->log_info( 'Test event ' . $event_id . ' received from SouthPay.' );
+		} else {
+			$this->log_debug( 'handle_webhook: ignored event type ' . $type );
+		}
+
+		$this->send_webhook_response( 200 );
+	}
+
+	private function send_webhook_response( $status ) {
+		wp_send_json( array( 'received' => 200 === $status ), $status );
+	}
+
+	private function verify_webhook_signature( $payload, $header, $secret ) {
+		$timestamp  = '';
+		$signatures = array();
+
+		foreach ( explode( ',', $header ) as $part ) {
+			$pair = explode( '=', trim( $part ), 2 );
+
+			if ( 2 !== count( $pair ) ) {
+				continue;
+			}
+
+			if ( 't' === $pair[0] ) {
+				$timestamp = $pair[1];
+			} elseif ( 'v1' === $pair[0] ) {
+				$signatures[] = strtolower( $pair[1] );
+			}
+		}
+
+		if ( ! ctype_digit( $timestamp ) || empty( $signatures ) || abs( time() - (int) $timestamp ) > self::WEBHOOK_TOLERANCE ) {
+			return false;
+		}
+
+		$expected = hash_hmac( 'sha256', $timestamp . '.' . $payload, $secret );
+
+		foreach ( $signatures as $candidate ) {
+			if ( hash_equals( $expected, $candidate ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private function handle_checkout_paid_event( array $event ) {
+		$checkout_id = isset( $event['data']['checkout']['id'] ) && is_string( $event['data']['checkout']['id'] )
+			? sanitize_text_field( $event['data']['checkout']['id'] )
+			: '';
+
+		if ( '' === $checkout_id ) {
+			$this->log_info( 'checkout.paid event ' . $event['id'] . ' has no checkout id.' );
+			return;
+		}
+
+		$orders = wc_get_orders(
+			array(
+				'payment_method' => $this->id,
+				'limit'          => 1,
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+				'meta_query'     => array(
+					array(
+						'key'   => '_soutpaygw_checkout_id',
+						'value' => $checkout_id,
+					),
+				),
+			)
+		);
+
+		if ( empty( $orders ) ) {
+			$this->log_info( 'checkout.paid for checkout ' . $checkout_id . ', which belongs to no order on this site.' );
+			return;
+		}
+
+		$this->sync_order( $orders[0] );
+	}
+
+	private function handle_connection_revoked_event( array $event ) {
+		$revoked_id = isset( $event['data']['connection']['id'] ) && is_string( $event['data']['connection']['id'] )
+			? sanitize_text_field( $event['data']['connection']['id'] )
+			: ( isset( $event['connection_id'] ) && is_string( $event['connection_id'] ) ? sanitize_text_field( $event['connection_id'] ) : '' );
+		$current_id = (string) ( $this->connection['connection_id'] ?? '' );
+
+		if ( '' !== $revoked_id && '' !== $current_id && $revoked_id !== $current_id ) {
+			$this->log_info( 'connection.revoked for connection ' . $revoked_id . ', which is not the current connection.' );
+			return;
+		}
+
+		$this->log_info( 'SouthPay ended the connection of this site.' );
+		$this->handle_refresh_failure();
+	}
+
+	private function webhook_url() {
+		return add_query_arg( 'wc-api', self::WEBHOOK_CALLBACK, trailingslashit( home_url() ) );
+	}
+
+	private function stored_webhook() {
+		$webhook = get_option( self::WEBHOOK_OPTION, array() );
+
+		if ( ! is_array( $webhook ) || empty( $webhook['secret'] ) ) {
+			return array();
+		}
+
+		if ( (string) ( $webhook['connection_id'] ?? '' ) !== (string) ( $this->connection['connection_id'] ?? '' ) ) {
+			return array();
+		}
+
+		return $webhook;
+	}
+
+	private function webhook_secret() {
+		return $this->is_connected() ? (string) ( $this->stored_webhook()['secret'] ?? '' ) : '';
+	}
+
+	private function has_webhook() {
+		return '' !== $this->webhook_secret();
+	}
+
+	private function maybe_register_webhook() {
+		$webhook = $this->stored_webhook();
+
+		if ( ! empty( $webhook ) && ( $webhook['url'] ?? '' ) === $this->webhook_url() ) {
+			return;
+		}
+
+		if ( get_transient( self::WEBHOOK_RETRY_TRANSIENT ) ) {
+			return;
+		}
+
+		$this->register_webhook();
+	}
+
+	private function register_webhook() {
+		if ( ! $this->can_take_payments() ) {
+			return new WP_Error( 'soutpaygw_webhook_unavailable', __( 'This connection cannot take payments yet.', 'southpay-gateway-for-woocommerce' ) );
+		}
+
+		$url      = $this->webhook_url();
+		$known    = $this->stored_webhook();
+		$response = $this->api_request( 'PUT', '/api/v1/connection/webhook', array( 'url' => $url ) );
+
+		if ( ! is_wp_error( $response ) && empty( $response['secret'] ) && empty( $known ) ) {
+			$this->api_request( 'DELETE', '/api/v1/connection/webhook' );
+			$response = $this->api_request( 'PUT', '/api/v1/connection/webhook', array( 'url' => $url ) );
+		}
+
+		$secret = ! is_wp_error( $response ) && is_array( $response ) && ! empty( $response['secret'] ) && is_string( $response['secret'] )
+			? sanitize_text_field( $response['secret'] )
+			: (string) ( $known['secret'] ?? '' );
+
+		if ( is_wp_error( $response ) || '' === $secret ) {
+			$reason = is_wp_error( $response ) ? $response->get_error_message() : 'no signing secret returned';
+			$this->log_warning( 'Instant order updates could not be turned on, orders are still checked every five minutes: ' . $reason );
+			set_transient( self::WEBHOOK_RETRY_TRANSIENT, 1, self::WEBHOOK_RETRY_INTERVAL );
+
+			return is_wp_error( $response ) ? $response : new WP_Error( 'soutpaygw_webhook_no_secret', __( 'SouthPay did not return a signing secret.', 'southpay-gateway-for-woocommerce' ) );
+		}
+
+		update_option(
+			self::WEBHOOK_OPTION,
+			array(
+				'secret'        => $secret,
+				'url'           => $url,
+				'connection_id' => (string) ( $this->connection['connection_id'] ?? '' ),
+			),
+			false
+		);
+		delete_transient( self::WEBHOOK_RETRY_TRANSIENT );
+		$this->log_debug( 'register_webhook: instant order updates on for ' . $url );
+
+		return true;
+	}
+
+	private function forget_webhook() {
+		delete_option( self::WEBHOOK_OPTION );
+		delete_transient( self::WEBHOOK_RETRY_TRANSIENT );
+	}
+
+	public function ajax_enable_webhook() {
+		check_ajax_referer( 'soutpaygw_admin', 'nonce' );
+
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json_error( __( 'Permission denied.', 'southpay-gateway-for-woocommerce' ) );
+		}
+
+		$result = $this->register_webhook();
+
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error(
+				sprintf(
+					/* translators: %s: error message */
+					__( 'Instant updates could not be turned on: %s Orders are still checked every five minutes.', 'southpay-gateway-for-woocommerce' ),
+					$result->get_error_message()
+				)
+			);
+		}
+
+		wp_send_json_success( __( 'Instant updates are on.', 'southpay-gateway-for-woocommerce' ) );
+	}
+
+	public function ajax_test_webhook() {
+		check_ajax_referer( 'soutpaygw_admin', 'nonce' );
+
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json_error( __( 'Permission denied.', 'southpay-gateway-for-woocommerce' ) );
+		}
+
+		$response = $this->api_request( 'POST', '/api/v1/connection/webhook/test' );
+
+		if ( is_wp_error( $response ) ) {
+			wp_send_json_error(
+				sprintf(
+					/* translators: %s: error message */
+					__( 'Could not send a test event: %s', 'southpay-gateway-for-woocommerce' ),
+					$response->get_error_message()
+				)
+			);
+		}
+
+		wp_send_json_success( __( 'Test event sent. When it arrives it is logged under WooCommerce → Status → Logs, source southpay-gateway.', 'southpay-gateway-for-woocommerce' ) );
 	}
 
 	public function thankyou_page( $order_id ) {
@@ -708,6 +1022,14 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 		}
 	}
 
+	private function log_info( $message ) {
+		$this->log->info( $message, array( 'source' => 'southpay-gateway' ) );
+	}
+
+	private function log_warning( $message ) {
+		$this->log->warning( $message, array( 'source' => 'southpay-gateway' ) );
+	}
+
 	private function oauth_callback_url() {
 		return add_query_arg( 'wc-api', self::OAUTH_CALLBACK, trailingslashit( home_url() ) );
 	}
@@ -796,9 +1118,11 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 		}
 
 		$this->connection = array();
+		$this->forget_webhook();
 		$this->persist_token_response( $body );
 		$this->forget_legacy_credentials();
 		$this->remember_connected_store();
+		$this->register_webhook();
 
 		wp_safe_redirect( add_query_arg( 'soutpaygw_oauth', 'connected', $settings_url ) );
 		exit;
@@ -909,6 +1233,7 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 
 	private function clear_connection() {
 		delete_option( self::CONNECTION_OPTION );
+		$this->forget_webhook();
 		$this->load_connection( array() );
 	}
 
@@ -1027,6 +1352,14 @@ class SOUTPAYGW_Gateway extends WC_Payment_Gateway {
 
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			wp_send_json_error( __( 'Permission denied.', 'southpay-gateway-for-woocommerce' ) );
+		}
+
+		if ( $this->can_take_payments() ) {
+			$deleted = $this->api_request( 'DELETE', '/api/v1/connection/webhook' );
+
+			if ( is_wp_error( $deleted ) ) {
+				$this->log_debug( 'ajax_disconnect_oauth: webhook not deleted — ' . $deleted->get_error_message() );
+			}
 		}
 
 		$this->revoke_token( '' !== $this->refresh_token ? $this->refresh_token : $this->access_token );
